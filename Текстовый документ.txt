@@ -1,0 +1,433 @@
+from __future__ import annotations
+
+import html
+import io
+import json
+import math
+import os
+import re
+import time
+import unicodedata
+from typing import Any
+
+import streamlit as st
+
+APP_TITLE = "StudyBloom | Генератор тестов"
+DEFAULT_MODEL = "qwen3:8b"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1"
+
+# УВЕЛИЧИЛИ ЛИМИТ ДО 10 МИЛЛИОНОВ СИМВОЛОВ (чтобы соответствовать требованиям преподавателя)
+MAX_MATERIAL_LENGTH = 10_000_000 
+# УМЕНЬШИЛИ РАЗМЕР КУСКА (3000 символов ~ 750 токенов, безопасно для num_ctx=2048)
+MAX_CHUNK_LENGTH = 3_000 
+
+DEMO_QUIZ: dict[str, Any] = {
+    "title": "Демонстрационный тест: основы информатики",
+    "notice": "Это пример для проверки интерфейса. В демонстрационном режиме введённый учебный материал не анализируется.",
+    "questions": [
+        {
+            "question": "Что такое алгоритм?",
+            "options": [
+                "Последовательность команд для решения задачи",
+                "Устройство для хранения информации",
+                "Язык программирования",
+                "Операционная система",
+            ],
+            "correct_index": 0,
+            "explanation": "Алгоритм — это конечная и понятная последовательность действий.",
+        },
+        {
+            "question": "Какое устройство предназначено для обработки данных?",
+            "options": ["Монитор", "Процессор", "Клавиатура", "Принтер"],
+            "correct_index": 1,
+            "explanation": "Процессор выполняет команды программ.",
+        }
+    ],
+}
+
+def normalize_for_match(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    normalized = re.sub(r"[^\w\s]", "", normalized)
+    return re.sub(r"\s+", " ", normalized).strip()
+
+def is_excerpt_valid(excerpt: str, material: str) -> bool:
+    norm_ex = normalize_for_match(excerpt)
+    if not norm_ex: return False
+    if norm_ex in material: return True
+    
+    ex_words = set(norm_ex.split())
+    mat_words = set(material.split())
+    if not ex_words: return False
+    overlap = len(ex_words.intersection(mat_words))
+    return (overlap / len(ex_words)) >= 0.7
+
+def validate_quiz(data: Any, material: str, requested_count: int) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValueError("ИИ вернул ответ в неожиданном формате.")
+
+    title = data.get("title", "Учебный тест")
+    questions = data.get("questions")
+    notice = data.get("notice", "")
+
+    if not isinstance(questions, list) or not questions:
+        raise ValueError("ИИ не смог составить вопросы (список пуст).")
+
+    normalized_material = normalize_for_match(material)
+    checked_questions: list[dict[str, Any]] = []
+    rejected_count = 0
+
+    for question in questions:
+        if not isinstance(question, dict): continue
+        
+        text = question.get("question", "")
+        options = question.get("options", [])
+        correct_index = question.get("correct_index", -1)
+        explanation = question.get("explanation", "")
+        source_excerpt = question.get("source_excerpt", "")
+
+        if not text.strip() or len(options) != 4: 
+            rejected_count += 1; continue
+            
+        try: correct_index = int(correct_index)
+        except: rejected_count += 1; continue
+            
+        if correct_index not in range(4): 
+            rejected_count += 1; continue
+            
+        cleaned_excerpt = str(source_excerpt).strip()
+        is_verified = is_excerpt_valid(cleaned_excerpt, normalized_material)
+        cleaned_options = [o.strip().capitalize().rstrip(".,") for o in options if isinstance(o, str)]
+        
+        if len(cleaned_options) != 4:
+            rejected_count += 1; continue
+
+        checked_questions.append({
+            "question": text.strip(),
+            "options": cleaned_options,
+            "correct_index": correct_index,
+            "explanation": str(explanation).strip(),
+            "source_excerpt": cleaned_excerpt,
+            "is_verified": is_verified
+        })
+
+        if len(checked_questions) >= requested_count:
+            break
+
+    if not checked_questions:
+        raise ValueError("Модель ответила, но вопросы не прошли проверку.")
+
+    return {
+        "title": title.strip(),
+        "notice": " ".join([notice] + ([f"Исключено некорректных вопросов: {rejected_count}."] if rejected_count else [])),
+        "questions": checked_questions,
+    }
+
+def generate_quiz_with_ollama(
+    material: str, question_count: int, difficulty: str, model: str, base_url: str
+) -> dict[str, Any]:
+    try:
+        from openai import OpenAI
+        import httpx
+    except ImportError:
+        raise RuntimeError("Установите openai: py -m pip install openai httpx")
+
+    system_prompt = """
+Ты — методист. Составь тест строго по тексту.
+ПРАВИЛА:
+1. Каждый правильный ответ должен прямо подтверждаться текстом.
+2. Для каждого вопроса приведи source_excerpt — ОДНО короткое предложение из текста. Скопируй его ДОСЛОВНО.
+3. correct_index — это число от 0 до 3 (где 0 — это первый вариант, 3 — четвертый).
+4. Пиши ВСЁ ТОЛЬКО НА РУССКОМ ЯЗЫКЕ.
+5. Верни ТОЛЬКО валидный JSON без Markdown.
+
+Структура:
+{
+  "title": "Название теста",
+  "questions": [
+    {
+      "question": "Текст вопроса",
+      "options": ["Вариант 1", "Вариант 2", "Вариант 3", "Вариант 4"],
+      "correct_index": 0,
+      "explanation": "Объяснение",
+      "source_excerpt": "Точная цитата"
+    }
+  ]
+}
+""".strip()
+
+    user_prompt = f"/no_think\nКоличество вопросов: {question_count}.\nСложность: {difficulty}.\n\nТЕКСТ:\n{material}"
+
+    # Отключаем прокси (чтобы VPN не ломал запросы)
+    custom_http_client = httpx.Client(proxy=None, trust_env=False)
+
+    client = OpenAI(
+        api_key="ollama",
+        base_url=base_url.rstrip("/") + "/",
+        http_client=custom_http_client,
+        timeout=900.0,
+        max_retries=3,
+    )
+
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.1,
+            max_tokens=4000,
+            response_format={"type": "json_object"},
+            extra_body={
+                "keep_alive": -1, 
+                "options": {"num_ctx": 2048, "repeat_penalty": 1.15, "repeat_last_n": 256}
+            }
+        )
+        output_text = response.choices[0].message.content
+    except Exception as exc:
+        if "503" in str(exc): raise RuntimeError("Ошибка 503: Модель загружается или блокируется прокси.")
+        raise RuntimeError(f"Ошибка Ollama: {exc}")
+
+    if not output_text: raise RuntimeError("Модель вернула пустой ответ.")
+
+    output_text = re.sub(r"<think>.*?</think>", "", str(output_text), flags=re.DOTALL).strip()
+    start = output_text.find("{")
+    end = output_text.rfind("}")
+    if start != -1 and end > start:
+        output_text = output_text[start:end+1]
+
+    try:
+        parsed = json.loads(output_text)
+    except json.JSONDecodeError:
+        raise RuntimeError("Модель вернула сломанный JSON.")
+
+    return validate_quiz(parsed, material=material, requested_count=question_count)
+
+def extract_uploaded_material(uploaded_file: Any) -> str:
+    filename = str(getattr(uploaded_file, "name", "document")).lower()
+    file_bytes = uploaded_file.getvalue()
+    if filename.endswith(".pdf"):
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(file_bytes))
+        return "\n\n".join([p.extract_text() or "" for p in reader.pages if p.extract_text()])
+    if filename.endswith(".docx"):
+        from docx import Document
+        doc = Document(io.BytesIO(file_bytes))
+        text_parts = [p.text for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                row_text = " | ".join([cell.text.strip() for cell in row.cells if cell.text.strip()])
+                if row_text: text_parts.append(row_text)
+        return "\n".join(text_parts)
+    raise ValueError("Только PDF и DOCX.")
+
+def split_material_into_chunks(material: str, max_chunks: int) -> list[str]:
+    """Умная нарезка: если текст огромный, берем равномерную выборку из разных частей."""
+    if not material.strip(): return []
+    
+    # Убираем лишние пробелы и переносы для экономии токенов
+    text = re.sub(r'\s+', ' ', material).strip()
+    
+    all_chunks = []
+    start = 0
+    while start < len(text):
+        proposed = min(len(text), start + MAX_CHUNK_LENGTH)
+        if proposed < len(text):
+            # Ищем конец предложения (точку) или пробел, чтобы не рвать слова
+            search_start = min(proposed, start + int(MAX_CHUNK_LENGTH * 0.6))
+            boundary = text.rfind(".", search_start, proposed)
+            if boundary == -1:
+                boundary = text.rfind(" ", search_start, proposed)
+            end = boundary + 1 if boundary > start else proposed
+        else:
+            end = proposed
+
+        fragment = text[start:end].strip()
+        if fragment: all_chunks.append(fragment)
+        start = end
+
+    # Если кусков получилось больше, чем нужно вопросов, берем равномерную выборку
+    # (Например, если файл на 1 млн символов разбился на 300 кусков, а нам надо 10 вопросов,
+    # мы возьмем 10 кусков из начала, середины и конца документа).
+    if len(all_chunks) <= max_chunks: 
+        return all_chunks
+    if max_chunks <= 1: 
+        return [all_chunks[0]]
+    
+    indexes = [round(i * (len(all_chunks) - 1) / (max_chunks - 1)) for i in range(max_chunks)]
+    return [all_chunks[i] for i in indexes]
+
+def generate_quiz_from_large_material(
+    material: str, question_count: int, difficulty: str, model: str, base_url: str, progress_callback: Any = None
+) -> dict[str, Any]:
+    chunks = split_material_into_chunks(material, max_chunks=question_count)
+    base_count, remainder = divmod(question_count, len(chunks))
+    all_questions, notices, title = [], [], "Учебный тест"
+
+    for index, chunk in enumerate(chunks):
+        req_count = base_count + (1 if index < remainder else 0)
+        if progress_callback: progress_callback(index, len(chunks))
+        
+        try:
+            part_quiz = generate_quiz_with_ollama(chunk, req_count, difficulty, model, base_url)
+            if index == 0 and part_quiz.get("title"): title = part_quiz["title"]
+            all_questions.extend(part_quiz.get("questions", []))
+        except Exception as exc:
+            notices.append(f"Фрагмент {index + 1} пропущен: {exc}")
+            continue
+
+    if progress_callback: progress_callback(len(chunks), len(chunks))
+    if not all_questions:
+        raise ValueError(" ".join(notices))
+
+    return {
+        "title": title,
+        "notice": " ".join(notices),
+        "questions": all_questions[:question_count],
+    }
+
+def render_source_evidence(question: dict[str, Any]) -> None:
+    source_excerpt = question.get("source_excerpt")
+    is_verified = question.get("is_verified", True)
+    
+    if source_excerpt:
+        if is_verified:
+            with st.expander("Показать фрагмент источника"):
+                st.info(source_excerpt)
+        else:
+            with st.expander("Фрагмент источника (требует проверки)"):
+                st.warning(source_excerpt)
+
+def main() -> None:
+    st.set_page_config(page_title=APP_TITLE, page_icon=None, layout="centered")
+    
+    st.markdown(
+        """
+        <style>
+        .stApp { background-color: #f9f9f9; }
+        html, body, [class*="css"] { font-family: Arial, Helvetica, sans-serif; }
+        h1, h2, h3, h4 { font-family: "Times New Roman", Times, serif; color: #2c3e50; font-weight: bold; }
+        div[data-testid="stVerticalBlockBorderWrapper"] {
+            background-color: #ffffff; border: 1px solid #cccccc; border-radius: 4px;
+            box-shadow: none; padding: 1.5rem; margin-bottom: 1rem;
+        }
+        .stButton > button {
+            border-radius: 2px; background-color: #2c3e50; color: white; border: none;
+            font-family: Arial, sans-serif; font-weight: normal; letter-spacing: 0.5px;
+        }
+        .stButton > button:hover { background-color: #1a252f; color: white; }
+        .question-block { border-top: 1px solid #eeeeee; padding-top: 1rem; margin-top: 1rem; }
+        .question-title {
+            font-family: "Times New Roman", Times, serif; font-weight: bold;
+            font-size: 1.1rem; color: #000000; margin-bottom: 0.5rem;
+        }
+        .block-container { padding-top: 2rem; padding-bottom: 3rem; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.title("StudyBloom: Генератор тестов")
+    st.write("Загрузите учебный материал (до 10 000 000 символов), и программа подготовит тест на основе локальной нейросети.")
+    st.divider()
+
+    with st.sidebar:
+        st.header("Настройки")
+        mode = st.radio("Режим работы", ["Демонстрационный режим", "Локальная модель (Ollama)"])
+        model = "qwen3:8b"
+        ollama_url = "http://127.0.0.1:11434/v1"
+        if mode == "Локальная модель (Ollama)":
+            model = st.text_input("Название модели", value="qwen3:8b")
+        st.divider()
+        st.write("Версия 2.0 (Big Files Support)")
+
+    with st.container(border=True):
+        st.subheader("1. Учебные материалы")
+        uploaded_file = st.file_uploader("Загрузите файл PDF или DOCX", type=["pdf", "docx"])
+        pasted_text = st.text_area("Или вставьте текст вручную", height=150)
+        
+        material = ""
+        if uploaded_file:
+            try: 
+                material += extract_uploaded_material(uploaded_file)
+                st.success(f"Файл успешно прочитан! Символов: {len(material):,}")
+            except Exception as e: st.error(f"Ошибка при чтении файла: {e}")
+        if pasted_text:
+            material += "\n" + pasted_text
+
+        col1, col2 = st.columns(2)
+        with col1: q_count = st.number_input("Количество вопросов", min_value=3, max_value=15, value=5)
+        with col2: diff = st.selectbox("Сложность", ["Лёгкая", "Средняя", "Сложная"], index=1)
+        
+        st.write("")
+        generate_clicked = st.button("Сгенерировать тест", use_container_width=True)
+
+    if generate_clicked:
+        if not material.strip():
+            st.error("Пожалуйста, добавьте текст или файл.")
+        elif mode == "Демонстрационный режим":
+            st.session_state["quiz"] = DEMO_QUIZ
+            st.rerun()
+        else:
+            progress_bar = st.progress(0, text="Подготовка материала (нарезка на фрагменты)...")
+            status_text = st.empty()
+
+            def update_progress(done, total):
+                progress_bar.progress(done / total if total else 0, text=f"Обработка фрагмента {done+1} из {total}...")
+
+            try:
+                res = generate_quiz_from_large_material(material, int(q_count), diff, model, ollama_url, progress_callback=update_progress)
+                st.session_state["quiz"] = res
+                progress_bar.progress(1.0, text="Готово!")
+                status_text.empty()
+                st.rerun()
+            except Exception as e:
+                progress_bar.empty()
+                status_text.empty()
+                st.error(f"Не удалось создать тест: {e}")
+
+    if "quiz" in st.session_state:
+        quiz = st.session_state["quiz"]
+        st.write("")
+        st.divider()
+        st.header(quiz['title'])
+        
+        if quiz.get("notice"): 
+            st.info(quiz["notice"])
+        
+        with st.form("quiz_form"):
+            answers = []
+            for i, q in enumerate(quiz["questions"]):
+                with st.container():
+                    st.markdown(f"<div class='question-block'><div class='question-title'>Вопрос {i+1}. {q['question']}</div></div>", unsafe_allow_html=True)
+                    ans = st.radio("Выберите ответ:", q["options"], key=f"q_{i}", index=None, label_visibility="collapsed")
+                    answers.append(ans)
+            
+            st.write("")
+            submitted = st.form_submit_button("Завершить тест и проверить", use_container_width=True)
+            
+            if submitted:
+                if None in answers:
+                    st.warning("Пожалуйста, ответьте на все вопросы.")
+                else:
+                    score = 0
+                    st.divider()
+                    st.subheader("Результаты теста:")
+                    for i, q in enumerate(quiz["questions"]):
+                        correct_idx = q["correct_index"]
+                        if answers[i] == q["options"][correct_idx]:
+                            score += 1
+                            st.success(f"Вопрос {i+1}: Верно. {q.get('explanation', '')}")
+                        else:
+                            st.error(f"Вопрос {i+1}: Неверно. Правильный ответ: {q['options'][correct_idx]}")
+                        render_source_evidence(q)
+                        
+                    st.metric("Ваш результат", f"{score} из {len(quiz['questions'])}")
+
+        st.write("")
+        if st.button("Создать новый тест", use_container_width=True):
+            del st.session_state["quiz"]
+            st.rerun()
+
+if __name__ == "__main__":
+    main()
