@@ -1,0 +1,1439 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StudyBloom — умные тесты по вашим материалам</title>
+  <meta name="description" content="StudyBloom анализирует лекции и учебники локальной нейросетью Qwen3 и собирает тесты с цитатами из источника. Приватно, без облака и регистрации.">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23FAF8F5'/%3E%3Cpath d='M12 4v16M5 8l14 8M19 8L5 16' stroke='%23D97757' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Inter+Tight:wght@500;600&amp;display=swap" rel="stylesheet">
+
+  <!--
+    StudyBloom — одностраничный лендинг.
+    Всё оформление ограничено обёрткой .sb-page, поэтому для Streamlit достаточно
+    вставить <style> и <div class="sb-page">…</div> через
+    st.markdown(html, unsafe_allow_html=True). Теги html/head/script при этом не нужны.
+  -->
+  <style>
+    /* ============================================================
+       StudyBloom — editorial landing
+       Палитра: молочный #FAF8F5, угольный #1A202C, терракота #D97757
+       Все правила ограничены .sb-page, чтобы не ломать Streamlit.
+       ============================================================ */
+
+    html { background: #FAF8F5; scroll-behavior: smooth; }
+    body { margin: 0; background: #FAF8F5; }
+
+    .sb-page {
+      --bg: #FAF8F5;
+      --bg-deep: #F2EBE1;
+      --surface: #FFFDF9;
+      --ink: #1A202C;
+      --muted: #5B6472;
+      --line: #E5DFD3;
+      --line-strong: #CFC6B6;
+      --accent: #D97757;
+      --accent-hover: #CE6A48;
+      --accent-strong: #BE5C3B;
+      --accent-text: #A8502F;
+      --accent-wash: #F8E9E1;
+      --display: "Inter Tight", "Inter", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      --sans: "Inter", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      --mono: "SFMono-Regular", ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+      --ease: cubic-bezier(.2, .7, .2, 1);
+      --gutter: clamp(20px, 5vw, 64px);
+      --section-y: clamp(68px, 9vw, 128px);
+
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    .sb-page *,
+    .sb-page *::before,
+    .sb-page *::after { box-sizing: border-box; }
+
+    .sb-page :where(h1, h2, h3, p, ul, ol, dl, dd) { margin: 0; }
+
+    .sb-page :where(h1, h2, h3) {
+      color: var(--ink);
+      font-family: var(--display);
+      font-weight: 600;
+      line-height: 1.05;
+      letter-spacing: -0.035em;
+    }
+
+    .sb-page a { color: inherit; text-decoration: none; }
+    .sb-page :where(ul, ol) { padding: 0; list-style: none; }
+    .sb-page svg { display: block; }
+    .sb-page ::selection { background: rgba(217, 119, 87, .24); }
+
+    .sb-page a:focus-visible,
+    .sb-page button:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 3px;
+      border-radius: 4px;
+    }
+
+    .sb-container {
+      width: 100%;
+      max-width: 1240px;
+      margin-inline: auto;
+      padding-inline: var(--gutter);
+    }
+
+    .sb-nowrap { white-space: nowrap; }
+
+    .sb-skip {
+      position: absolute;
+      left: 16px;
+      top: -80px;
+      z-index: 100;
+      padding: 10px 16px;
+      background: var(--ink);
+      color: var(--bg);
+      font-size: 13px;
+      border-radius: 6px;
+      transition: top .2s var(--ease);
+    }
+    .sb-skip:focus { top: 16px; }
+
+    /* ---------- Header ---------- */
+
+    .sb-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--bg);
+      border-bottom: 1px solid transparent;
+      transition: border-color .25s var(--ease);
+    }
+    .sb-header.is-scrolled { border-bottom-color: var(--line); }
+
+    .sb-header-inner {
+      display: flex;
+      align-items: center;
+      gap: clamp(20px, 4vw, 48px);
+      min-height: 76px;
+    }
+
+    .sb-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--display);
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .sb-brand-mark { width: 21px; height: 21px; color: var(--accent); flex: none; }
+
+    .sb-nav {
+      display: flex;
+      align-items: center;
+      gap: clamp(18px, 2.6vw, 36px);
+      margin-left: auto;
+    }
+    .sb-nav a {
+      position: relative;
+      padding-block: 6px;
+      color: var(--muted);
+      font-size: 14.5px;
+      font-weight: 450;
+      letter-spacing: -0.005em;
+      white-space: nowrap;
+      transition: color .2s var(--ease);
+    }
+    .sb-nav a::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 100%;
+      bottom: 0;
+      height: 1px;
+      background: var(--ink);
+      transition: right .28s var(--ease);
+    }
+    .sb-nav a:hover { color: var(--ink); }
+    .sb-nav a:hover::after { right: 0; }
+
+    /* ---------- Buttons & links ---------- */
+
+    .sb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 52px;
+      padding: 0 24px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.012em;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background .2s var(--ease), border-color .2s var(--ease), transform .2s var(--ease);
+    }
+    .sb-btn:hover { background: var(--accent-hover); }
+    .sb-btn:active { transform: translateY(1px); }
+    .sb-btn svg {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      transition: transform .25s var(--ease);
+    }
+    .sb-btn:hover svg { transform: translateX(3px); }
+
+    .sb-btn--sm {
+      min-height: 42px;
+      padding: 0 18px;
+      font-size: 13.5px;
+      border-radius: 8px;
+    }
+    .sb-btn--sm:hover svg { transform: translateX(2px); }
+
+    .sb-btn--ghost-light {
+      background: transparent;
+      border-color: rgba(250, 248, 245, .24);
+      color: var(--bg);
+    }
+    .sb-btn--ghost-light:hover {
+      background: rgba(250, 248, 245, .07);
+      border-color: rgba(250, 248, 245, .5);
+    }
+    .sb-btn--ghost-light:hover svg { transform: none; }
+
+    .sb-text-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--ink);
+      font-size: 14.5px;
+      font-weight: 500;
+      line-height: 1.2;
+    }
+    .sb-text-link > span {
+      border-bottom: 1px solid var(--line-strong);
+      padding-bottom: 3px;
+      transition: border-color .2s var(--ease);
+    }
+    .sb-text-link:hover > span { border-color: var(--ink); }
+    .sb-text-link svg { width: 15px; height: 15px; flex: none; }
+
+    /* ---------- Eyebrow ---------- */
+
+    .sb-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 400;
+      letter-spacing: .13em;
+      line-height: 1.4;
+      text-transform: uppercase;
+    }
+    .sb-eyebrow::before {
+      content: "";
+      width: 24px;
+      height: 1px;
+      flex: none;
+      background: var(--line-strong);
+    }
+    .sb-eyebrow--dot::before {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    .sb-eyebrow-num { color: var(--accent-text); }
+
+    /* ---------- Hero ---------- */
+
+    .sb-hero {
+      padding-block: clamp(48px, 7vw, 100px) clamp(56px, 8vw, 118px);
+    }
+    .sb-hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, .98fr);
+      align-items: start;
+      gap: clamp(40px, 6vw, 88px);
+    }
+    .sb-hero-copy { max-width: 620px; }
+
+    .sb-title {
+      margin-top: clamp(22px, 3vw, 32px);
+      margin-bottom: clamp(24px, 3vw, 32px);
+      font-size: clamp(2.7rem, 5.8vw, 4.85rem);
+      line-height: .98;
+      letter-spacing: -0.05em;
+    }
+    .sb-title .sb-accent { color: var(--accent-strong); }
+
+    .sb-hero-lead {
+      max-width: 50ch;
+      color: var(--muted);
+      font-size: clamp(1rem, 1.3vw, 1.125rem);
+      line-height: 1.7;
+    }
+
+    .sb-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px 26px;
+      margin-top: clamp(30px, 4vw, 38px);
+    }
+
+    .sb-hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 32px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: .07em;
+      line-height: 1.6;
+      text-transform: uppercase;
+    }
+    .sb-hero-meta li { display: inline-flex; align-items: center; white-space: nowrap; }
+    .sb-hero-meta li + li::before {
+      content: "";
+      width: 3px;
+      height: 3px;
+      margin: 0 11px;
+      border-radius: 50%;
+      background: var(--line-strong);
+    }
+
+    /* Hero visual: layered test preview */
+
+    .sb-stage {
+      position: relative;
+      width: 100%;
+      max-width: 440px;
+      margin-top: 16px;
+      justify-self: end;
+    }
+    .sb-stage-sheet {
+      position: absolute;
+      inset: -14px 14px 14px -14px;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: #F7F1E8;
+    }
+    .sb-quiz {
+      position: relative;
+      padding: clamp(18px, 3vw, 24px);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: 0 34px 70px -52px rgba(26, 32, 44, .55);
+    }
+
+    .sb-quiz-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    .sb-quiz-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: #fff;
+      color: var(--muted);
+      font-size: 9.5px;
+      letter-spacing: .06em;
+      white-space: nowrap;
+    }
+    .sb-quiz-chip .sb-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: sb-pulse 2.8s ease-in-out infinite;
+    }
+
+    .sb-quiz-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .sb-quiz-head strong {
+      color: var(--ink);
+      font-family: var(--display);
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .sb-quiz-progress {
+      height: 2px;
+      margin: 14px 0 22px;
+      border-radius: 2px;
+      background: var(--line);
+      overflow: hidden;
+    }
+    .sb-quiz-progress span {
+      display: block;
+      width: 37.5%;
+      height: 100%;
+      background: var(--accent);
+    }
+
+    .sb-quiz-index {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    .sb-quiz-question {
+      margin: 10px 0 18px;
+      font-size: clamp(17px, 2.2vw, 20px);
+      line-height: 1.32;
+      letter-spacing: -0.025em;
+    }
+
+    .sb-options { display: grid; gap: 7px; }
+    .sb-option {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    .sb-option-mark {
+      display: grid;
+      place-items: center;
+      width: 15px;
+      height: 15px;
+      flex: none;
+      border: 1px solid var(--line-strong);
+      border-radius: 50%;
+      color: #2A1B13;
+    }
+    .sb-option-mark svg { width: 8px; height: 8px; opacity: 0; }
+    .sb-option.is-correct {
+      border-color: var(--accent);
+      background: var(--accent-wash);
+    }
+    .sb-option.is-correct .sb-option-mark {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+    .sb-option.is-correct .sb-option-mark svg { opacity: 1; }
+
+    .sb-quiz-source {
+      margin-top: 16px;
+      padding-top: 13px;
+      border-top: 1px solid var(--line);
+    }
+    .sb-quiz-source-label {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 9px;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    .sb-quiz-quote {
+      margin-top: 6px;
+      padding-left: 11px;
+      border-left: 2px solid var(--accent);
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.55;
+    }
+
+    .sb-quiz-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 16px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 8.5px;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+
+    @keyframes sb-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: .35; }
+    }
+
+    /* ---------- Stats ---------- */
+
+    .sb-stats { border-block: 1px solid var(--line); }
+    .sb-stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .sb-stat { padding-block: clamp(28px, 4vw, 42px); }
+    .sb-stat + .sb-stat {
+      padding-left: clamp(24px, 4vw, 48px);
+      border-left: 1px solid var(--line);
+    }
+    .sb-stat-value {
+      font-family: var(--display);
+      font-size: clamp(1.9rem, 3.4vw, 2.65rem);
+      font-weight: 500;
+      letter-spacing: -0.045em;
+      line-height: 1;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .sb-stat-label {
+      max-width: 24ch;
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    /* ---------- Sections ---------- */
+
+    .sb-section { padding-block: var(--section-y); }
+
+    .sb-section-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, .65fr);
+      align-items: end;
+      gap: clamp(24px, 4vw, 64px);
+      margin-bottom: clamp(40px, 5vw, 64px);
+    }
+    .sb-section-head h2 {
+      max-width: 20ch;
+      margin-top: 20px;
+      font-size: clamp(2rem, 4.2vw, 3.15rem);
+      line-height: 1.03;
+      letter-spacing: -0.045em;
+    }
+    .sb-section-head h2.sb-h2--wide { max-width: 100%; }
+    .sb-section-lead {
+      max-width: 40ch;
+      justify-self: end;
+      padding-bottom: 5px;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.7;
+    }
+
+    /* ---------- Features ---------- */
+
+    .sb-features {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: clamp(28px, 3.4vw, 44px);
+    }
+    .sb-feature {
+      padding-top: 22px;
+      border-top: 1px solid var(--line-strong);
+      transition: border-color .25s var(--ease);
+    }
+    .sb-feature:hover { border-top-color: var(--accent); }
+    .sb-feature-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+    }
+    .sb-icon { width: 26px; height: 26px; color: var(--ink); }
+    .sb-feature-num {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: .08em;
+    }
+    .sb-feature h3 {
+      margin: 26px 0 10px;
+      font-size: 19px;
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+    }
+    .sb-feature p {
+      max-width: 30ch;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+
+    /* ---------- How it works ---------- */
+
+    .sb-how {
+      background: var(--bg-deep);
+      border-block: 1px solid var(--line);
+    }
+    .sb-steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: clamp(32px, 4.5vw, 60px);
+    }
+    .sb-step {
+      padding-top: 24px;
+      border-top: 1px solid var(--line-strong);
+    }
+    .sb-step-num {
+      color: transparent;
+      font-family: var(--display);
+      font-size: clamp(3.4rem, 6vw, 4.9rem);
+      font-weight: 500;
+      letter-spacing: -0.06em;
+      line-height: .8;
+      -webkit-text-stroke: 1px var(--line-strong);
+    }
+    @supports not (-webkit-text-stroke: 1px black) {
+      .sb-step-num { color: var(--line-strong); }
+    }
+    .sb-step h3 {
+      margin: 22px 0 10px;
+      font-size: clamp(18px, 2vw, 21px);
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+    }
+    .sb-step p {
+      max-width: 34ch;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+    .sb-step-tag {
+      display: inline-block;
+      margin-top: 20px;
+      padding: 5px 9px;
+      border: 1px solid var(--line-strong);
+      border-radius: 4px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .08em;
+      line-height: 1.4;
+      text-transform: uppercase;
+    }
+
+    /* ---------- About ---------- */
+
+    .sb-about-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+      align-items: start;
+      gap: clamp(40px, 7vw, 96px);
+    }
+    .sb-about-copy h2 {
+      max-width: 14ch;
+      margin-top: 20px;
+      font-size: clamp(2rem, 4.2vw, 3.15rem);
+      line-height: 1.03;
+      letter-spacing: -0.045em;
+    }
+    .sb-about-copy p:not(.sb-eyebrow) {
+      max-width: 54ch;
+      margin-top: 22px;
+      color: var(--muted);
+      font-size: 15.5px;
+      line-height: 1.75;
+    }
+    .sb-about-copy .sb-text-link { margin-top: 24px; }
+
+    .sb-specs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: clamp(20px, 3.4vw, 44px);
+      margin-top: clamp(44px, 6vw, 72px);
+    }
+    .sb-spec {
+      padding-top: 16px;
+      border-top: 1px solid var(--line-strong);
+    }
+    .sb-spec dt {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .11em;
+      text-transform: uppercase;
+    }
+    .sb-spec dd {
+      margin-top: 6px;
+      color: var(--ink);
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+    }
+
+    /* Code card */
+
+    .sb-code-card {
+      position: relative;
+      padding: 18px 20px 20px;
+      border-radius: 18px;
+      background: #171B22;
+      color: #EDE6D9;
+      box-shadow: 0 34px 70px -52px rgba(26, 32, 44, .7);
+    }
+    .sb-code-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid rgba(250, 248, 245, .12);
+      color: rgba(250, 248, 245, .52);
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    .sb-code-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #E3A183;
+      white-space: nowrap;
+    }
+    .sb-code-status::before {
+      content: "";
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #E3A183;
+    }
+    .sb-code {
+      margin: 16px 0 0;
+      overflow-x: auto;
+      color: #E4DCCB;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.75;
+      tab-size: 2;
+    }
+    .sb-code code { font-family: inherit; }
+    .tok-key { color: #E39B7B; }
+    .tok-str { color: #E4DCCB; }
+    .tok-num { color: #EAC7A6; }
+    .tok-pun { color: #79818F; }
+    .sb-code-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(250, 248, 245, .12);
+      color: rgba(250, 248, 245, .46);
+      font-family: var(--mono);
+      font-size: 9px;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    /* ---------- Final CTA ---------- */
+
+    .sb-cta {
+      background: var(--ink);
+      color: var(--bg);
+      padding-block: clamp(72px, 9vw, 120px);
+    }
+    .sb-cta .sb-eyebrow { color: #AEB5C0; }
+    .sb-cta .sb-eyebrow::before { background: rgba(250, 248, 245, .2); }
+    .sb-cta .sb-eyebrow-num { color: #E3A183; }
+    .sb-cta-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
+      align-items: end;
+      gap: clamp(36px, 6vw, 96px);
+    }
+    .sb-cta h2 {
+      max-width: 14ch;
+      margin-top: 22px;
+      color: var(--bg);
+      font-size: clamp(2.35rem, 5vw, 4.15rem);
+      line-height: .99;
+      letter-spacing: -0.05em;
+    }
+    .sb-cta-lead {
+      max-width: 38ch;
+      margin-bottom: 28px;
+      color: #B4BBC6;
+      font-size: 15.5px;
+      line-height: 1.7;
+    }
+    .sb-cta .sb-actions { margin-top: 0; }
+    .sb-cta-note {
+      margin-top: 22px;
+      color: #939BA7;
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: .1em;
+      line-height: 1.7;
+      text-transform: uppercase;
+    }
+    .sb-cta a:focus-visible { outline-color: var(--bg); }
+    .sb-footer a:focus-visible { outline-color: var(--bg); }
+
+    /* ---------- Footer ---------- */
+
+    .sb-footer {
+      background: var(--ink);
+      color: #AEB5C0;
+      border-top: 1px solid rgba(250, 248, 245, .12);
+      padding-block: 44px 34px;
+    }
+    .sb-footer-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 32px;
+      flex-wrap: wrap;
+    }
+    .sb-footer .sb-brand { color: var(--bg); }
+    .sb-footer-tagline {
+      max-width: 30ch;
+      margin-top: 10px;
+      color: #8F97A4;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .sb-footer-contacts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 32px;
+      padding-top: 4px;
+      font-size: 14px;
+    }
+    .sb-footer-contacts a {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--bg);
+      border-bottom: 1px solid transparent;
+      padding-bottom: 2px;
+      transition: border-color .2s var(--ease), color .2s var(--ease);
+    }
+    .sb-footer-contacts a:hover { border-color: rgba(250, 248, 245, .45); }
+    .sb-footer-contacts svg { width: 14px; height: 14px; color: #8F97A4; }
+    .sb-footer-bottom {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px 24px;
+      margin-top: 38px;
+      padding-top: 18px;
+      border-top: 1px solid rgba(250, 248, 245, .1);
+      color: #8F97A4;
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: .06em;
+      line-height: 1.7;
+      text-transform: uppercase;
+    }
+
+    /* ---------- Motion ---------- */
+
+    .js .sb-page [data-reveal] {
+      transform: translateY(18px);
+      transition: transform .75s var(--ease);
+    }
+    .js .sb-page [data-reveal].is-visible {
+      transform: none;
+    }
+
+    /* ---------- Responsive ---------- */
+
+    @media (max-width: 1080px) {
+      .sb-features { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 48px; }
+      .sb-feature p { max-width: 40ch; }
+    }
+
+    @media (max-width: 960px) {
+      .sb-hero-grid { grid-template-columns: minmax(0, 1fr); gap: 52px; }
+      .sb-hero-copy { max-width: 640px; }
+      .sb-stage { justify-self: start; max-width: 460px; margin-top: 0; }
+      .sb-title { font-size: clamp(2.7rem, 7.4vw, 4.2rem); }
+      .sb-section-head { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+      .sb-section-lead { justify-self: start; max-width: 52ch; }
+      .sb-about-grid { grid-template-columns: minmax(0, 1fr); gap: 48px; }
+      .sb-code-card { max-width: 560px; }
+      .sb-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 26px; }
+      .sb-cta-grid { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+      .sb-cta h2 { max-width: 16ch; }
+      .sb-cta-lead { max-width: 46ch; }
+    }
+
+    @media (max-width: 820px) {
+      .sb-header { position: static; }
+      .sb-header-inner { flex-wrap: wrap; padding-block: 14px 0; row-gap: 2px; min-height: 0; }
+      .sb-brand { font-size: 20px; }
+      .sb-header .sb-btn { margin-left: auto; }
+      .sb-nav {
+        order: 3;
+        width: 100%;
+        margin-left: 0;
+        padding: 12px 0;
+        gap: 22px;
+        border-top: 1px solid var(--line);
+        margin-top: 12px;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .sb-nav::-webkit-scrollbar { display: none; }
+      .sb-nav a { font-size: 13.5px; }
+    }
+
+    @media (max-width: 760px) {
+      .sb-stats-grid { grid-template-columns: 1fr; }
+      .sb-stat { padding-block: 24px; }
+      .sb-stat + .sb-stat {
+        padding-left: 0;
+        border-left: 0;
+        border-top: 1px solid var(--line);
+      }
+      .sb-stat-label { max-width: 36ch; }
+      .sb-steps { grid-template-columns: 1fr; gap: 36px; }
+      .sb-step p { max-width: 46ch; }
+      .sb-step-num { font-size: 3.6rem; }
+      .sb-footer-top { flex-direction: column; gap: 26px; }
+    }
+
+    @media (max-width: 640px) {
+      .sb-page { --gutter: 20px; }
+      .sb-features { grid-template-columns: 1fr; row-gap: 36px; }
+      .sb-feature h3 { margin-top: 20px; }
+      .sb-feature p { max-width: 46ch; }
+      .sb-title { font-size: clamp(2.45rem, 11.4vw, 3.4rem); }
+      .sb-hero-lead { font-size: 15.5px; }
+      .sb-quiz { border-radius: 15px; }
+      .sb-quiz-question { font-size: 17px; }
+      .sb-option { padding: 9px 10px; font-size: 11.5px; }
+      .sb-code-card { padding: 16px 16px 18px; border-radius: 15px; }
+      .sb-code { font-size: 10.5px; line-height: 1.66; }
+      .sb-code-foot { font-size: 8px; letter-spacing: .05em; }
+      .sb-cta .sb-actions { display: grid; grid-template-columns: 1fr; gap: 10px; }
+      .sb-cta .sb-actions .sb-btn { width: 100%; }
+      .sb-specs { gap: 20px; }
+    }
+
+    @media (max-width: 480px) {
+      .sb-hero-meta { gap: 6px 14px; }
+      .sb-hero-meta li + li::before { display: none; }
+    }
+
+    @media (max-width: 380px) {
+      .sb-br-wide { display: none; }
+    }
+
+    @media (max-width: 400px) {
+      .sb-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+    }
+
+    @media (max-width: 420px) {
+      .sb-header .sb-btn--sm { min-height: 38px; padding: 0 13px; font-size: 12.5px; }
+      .sb-header .sb-btn--sm svg { display: none; }
+      .sb-quiz-head strong { font-size: 13px; }
+      .sb-quiz-top { font-size: 8.5px; }
+      .sb-quiz-chip { font-size: 8.5px; padding: 4px 7px; }
+      .sb-footer-bottom { flex-direction: column; }
+    }
+
+    @media (max-width: 340px) {
+      .sb-header .sb-btn { display: none; }
+      .sb-nav { gap: 16px; overflow: visible; }
+      .sb-nav a { font-size: 12.5px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .sb-page *,
+      .sb-page *::before,
+      .sb-page *::after {
+        animation-duration: .001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .001ms !important;
+      }
+      .js .sb-page [data-reveal] { opacity: 1; transform: none; }
+    }
+  </style>
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <div class="sb-page">
+    <a class="sb-skip" href="#sb-main">Перейти к содержанию</a>
+
+    <header class="sb-header" data-header>
+      <div class="sb-container sb-header-inner">
+        <a class="sb-brand" href="#sb-main" aria-label="StudyBloom — на главную">
+          <svg class="sb-brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 3.2v17.6M4.6 7.4l14.8 9.2M19.4 7.4 4.6 16.6"/>
+            <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>
+          </svg>
+          <span>StudyBloom</span>
+        </a>
+
+        <nav class="sb-nav" aria-label="Основная навигация">
+          <a href="#sb-features">Возможности</a>
+          <a href="#sb-how">Как это работает</a>
+          <a href="#sb-about">О проекте</a>
+        </nav>
+
+        <a class="sb-btn sb-btn--sm" href="https://studybloom.streamlit.app/" data-local-app>
+          Загрузить лекцию
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/>
+          </svg>
+        </a>
+      </div>
+    </header>
+
+    <main id="sb-main">
+      <!-- ================= HERO ================= -->
+      <section class="sb-hero" aria-labelledby="sb-hero-title">
+        <div class="sb-container sb-hero-grid">
+          <div class="sb-hero-copy">
+            <p class="sb-eyebrow sb-eyebrow--dot">Локальная AI-платформа для учёбы</p>
+
+            <h1 class="sb-title" id="sb-hero-title">
+              Умные тесты<br>
+              по вашим<br>
+              <span class="sb-accent">материалам</span>.
+            </h1>
+
+            <p class="sb-hero-lead">
+              StudyBloom читает лекции и учебники, находит главное и собирает вопросы
+              с цитатами из источника. Нейросеть Qwen3 работает на вашем компьютере —
+              без облака и регистрации.
+            </p>
+
+            <div class="sb-actions">
+              <a class="sb-btn" href="https://studybloom.streamlit.app/" data-local-app>
+                Загрузить лекцию
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/>
+                </svg>
+              </a>
+              <a class="sb-text-link" href="#sb-how">
+                <span>Как это работает</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 3v9M4.5 8.5 8 12l3.5-3.5"/>
+                </svg>
+              </a>
+            </div>
+
+            <ul class="sb-hero-meta" aria-label="Ключевые характеристики">
+              <li>PDF · DOCX</li>
+              <li>до 10 млн символов</li>
+              <li>работает офлайн</li>
+            </ul>
+          </div>
+
+          <div class="sb-stage" role="img" aria-label="Пример сгенерированного теста StudyBloom: вопрос о контексте, четыре варианта ответа и цитата из лекции">
+            <div class="sb-stage-sheet" aria-hidden="true"></div>
+            <div class="sb-quiz">
+              <div class="sb-quiz-top">
+                <span>StudyBloom / Тест</span>
+                <span class="sb-quiz-chip"><span class="sb-dot"></span>Qwen3 · локально</span>
+              </div>
+
+              <div class="sb-quiz-head">
+                <strong>Нейросети: основы</strong>
+                <span>8 вопросов</span>
+              </div>
+
+              <div class="sb-quiz-progress" aria-hidden="true"><span></span></div>
+
+              <p class="sb-quiz-index">Вопрос 03 / 08</p>
+              <h2 class="sb-quiz-question">Зачем модели учитывать контекст, а не отдельные слова?</h2>
+
+              <ul class="sb-options">
+                <li class="sb-option is-correct">
+                  <span class="sb-option-mark" aria-hidden="true">
+                    <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m2 5.2 2 2L8 2.8"/>
+                    </svg>
+                  </span>
+                  <span>Чтобы понимать смысл фразы</span>
+                </li>
+                <li class="sb-option">
+                  <span class="sb-option-mark" aria-hidden="true"></span>
+                  <span>Чтобы экономить память</span>
+                </li>
+                <li class="sb-option">
+                  <span class="sb-option-mark" aria-hidden="true"></span>
+                  <span>Чтобы работать без данных</span>
+                </li>
+                <li class="sb-option">
+                  <span class="sb-option-mark" aria-hidden="true"></span>
+                  <span>Чтобы ускорить загрузку</span>
+                </li>
+              </ul>
+
+              <div class="sb-quiz-source">
+                <p class="sb-quiz-source-label">Источник · лекция_04.pdf</p>
+                <p class="sb-quiz-quote">«Модель учитывает не отдельное слово, а его окружение в предложении».</p>
+              </div>
+
+              <div class="sb-quiz-foot">
+                <span>JSON · 4 поля</span>
+                <span>Проверено по тексту</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= STATS ================= -->
+      <div class="sb-stats">
+        <div class="sb-container sb-stats-grid">
+          <div class="sb-stat">
+            <div class="sb-stat-value">10 000 000</div>
+            <p class="sb-stat-label">символов в одном документе — целый учебник</p>
+          </div>
+          <div class="sb-stat">
+            <div class="sb-stat-value">0</div>
+            <p class="sb-stat-label">байт уходит в облако: анализ идёт на устройстве</p>
+          </div>
+          <div class="sb-stat">
+            <div class="sb-stat-value">JSON</div>
+            <p class="sb-stat-label">на выходе: вопросы, ответы и цитаты</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= FEATURES ================= -->
+      <section class="sb-section" id="sb-features" aria-labelledby="sb-features-title">
+        <div class="sb-container">
+          <div class="sb-section-head" data-reveal>
+            <div>
+              <p class="sb-eyebrow"><span class="sb-eyebrow-num">01</span> Возможности</p>
+              <h2 id="sb-features-title">Возможности, которые<br class="sb-br-wide">не мешают учиться</h2>
+            </div>
+            <p class="sb-section-lead">
+              Четыре принципа StudyBloom: масштаб, точность, приватность
+              и ясный результат. Без лишних настроек.
+            </p>
+          </div>
+
+          <div class="sb-features" data-reveal>
+            <article class="sb-feature">
+              <div class="sb-feature-top">
+                <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z"/>
+                  <path d="M4 12.5 12 17l8-4.5"/>
+                  <path d="M4 17.5 12 22l8-4.5"/>
+                </svg>
+                <span class="sb-feature-num">01</span>
+              </div>
+              <h3>Поддержка Big Data</h3>
+              <p>До 10 миллионов символов в одном файле. Умная нарезка делит материал на смысловые фрагменты — контекст не теряется.</p>
+            </article>
+
+            <article class="sb-feature">
+              <div class="sb-feature-top">
+                <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="5" r="2"/>
+                  <circle cx="5" cy="17" r="2"/>
+                  <circle cx="19" cy="17" r="2"/>
+                  <path d="M10.8 6.8 6.2 15.2M13.2 6.8l4.6 8.4M7 17h10"/>
+                </svg>
+                <span class="sb-feature-num">02</span>
+              </div>
+              <h3>Умный ИИ</h3>
+              <p>Qwen3 находит точные ответы и подтверждает их цитатами из вашего текста. Не догадки, а источник.</p>
+            </article>
+
+            <article class="sb-feature">
+              <div class="sb-feature-top">
+                <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3 5 6v5.5c0 4.3 2.9 7.6 7 9.5 4.1-1.9 7-5.2 7-9.5V6l-7-3Z"/>
+                  <path d="m9.2 12 2 2 3.6-3.8"/>
+                </svg>
+                <span class="sb-feature-num">03</span>
+              </div>
+              <h3>100% приватность</h3>
+              <p>Все вычисления проходят локально. Лекции, конспекты и ответы остаются на вашем устройстве.</p>
+            </article>
+
+            <article class="sb-feature">
+              <div class="sb-feature-top">
+                <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8.5 3.5h-1A2.5 2.5 0 0 0 5 6v2.5A2.5 2.5 0 0 1 2.5 11 2.5 2.5 0 0 1 5 13.5V16a2.5 2.5 0 0 0 2.5 2.5h1"/>
+                  <path d="M15.5 3.5h1A2.5 2.5 0 0 1 19 6v2.5a2.5 2.5 0 0 0 2.5 2.5 2.5 2.5 0 0 0-2.5 2.5V16a2.5 2.5 0 0 1-2.5 2.5h-1"/>
+                  <path d="M12 7.5v.01M12 11.5v.01M12 15.5v.01"/>
+                </svg>
+                <span class="sb-feature-num">04</span>
+              </div>
+              <h3>Удобный формат</h3>
+              <p>Тест приходит в JSON, а проверяется в понятном интерфейсе: разбор ответа и ссылка на фрагмент.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= HOW IT WORKS ================= -->
+      <section class="sb-section sb-how" id="sb-how" aria-labelledby="sb-how-title">
+        <div class="sb-container">
+          <div class="sb-section-head" data-reveal>
+            <div>
+              <p class="sb-eyebrow"><span class="sb-eyebrow-num">02</span> Как это работает</p>
+              <h2 class="sb-h2--wide" id="sb-how-title">От файла до теста: <span class="sb-nowrap">три шага</span></h2>
+            </div>
+            <p class="sb-section-lead">
+              Никаких промптов и ручной разметки. Вы приносите материал —
+              платформа делает остальное.
+            </p>
+          </div>
+
+          <ol class="sb-steps" data-reveal>
+            <li class="sb-step">
+              <div class="sb-step-num" aria-hidden="true">01</div>
+              <h3>Загрузите PDF или DOCX</h3>
+              <p>Перетащите лекцию, конспект или главу учебника. Можно вставить текст вручную — до 10 млн символов.</p>
+              <span class="sb-step-tag">PDF · DOCX</span>
+            </li>
+            <li class="sb-step">
+              <div class="sb-step-num" aria-hidden="true">02</div>
+              <h3>ИИ анализирует текст</h3>
+              <p>Qwen3 разбирает материал по фрагментам, находит ключевые тезисы и составляет вопросы с вариантами ответов.</p>
+              <span class="sb-step-tag">Qwen3 · Ollama</span>
+            </li>
+            <li class="sb-step">
+              <div class="sb-step-num" aria-hidden="true">03</div>
+              <h3>Проходите готовый тест</h3>
+              <p>Проверьте себя, увидьте разбор и цитату из источника. Каждый тест — в открытом JSON.</p>
+              <span class="sb-step-tag">JSON · разбор</span>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- ================= ABOUT ================= -->
+      <section class="sb-section" id="sb-about" aria-labelledby="sb-about-title">
+        <div class="sb-container">
+          <div class="sb-about-grid" data-reveal>
+            <div class="sb-about-copy">
+              <p class="sb-eyebrow"><span class="sb-eyebrow-num">03</span> О проекте</p>
+              <h2 id="sb-about-title">Приватность по умолчанию</h2>
+              <p>
+                StudyBloom вырос из простого вопроса: почему проверка знаний требует
+                облака, аккаунта и подписки? Мы собрали инструмент, который работает
+                на вашем ноутбуке. Загрузите лекцию — получите тест с цитатами
+                из источника.
+              </p>
+              <p>
+                Модель Qwen3 запускается через Ollama и не отправляет текст на сторонние
+                серверы. Ни телеметрии, ни лимитов: только ваш материал и ваше устройство.
+              </p>
+
+              <a class="sb-text-link" href="https://github.com/t28frgzdjd-collab/StudyBloom_Cloud" target="_blank" rel="noopener noreferrer">
+                <span>Исходный код на GitHub</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 11 11 5M6 5h5v5"/>
+                </svg>
+              </a>
+            </div>
+
+            <div class="sb-code-card" role="img" aria-label="Пример JSON-ответа StudyBloom: вопрос, четыре варианта, правильный индекс и цитата из лекции">
+              <div class="sb-code-bar">
+                <span>quiz_04.json</span>
+                <span class="sb-code-status">готово</span>
+              </div>
+              <pre class="sb-code"><code>{
+  <span class="tok-key">"title"</span><span class="tok-pun">:</span> <span class="tok-str">"Нейросети: основы"</span><span class="tok-pun">,</span>
+  <span class="tok-key">"questions"</span><span class="tok-pun">:</span> <span class="tok-pun">[</span>
+    <span class="tok-pun">{</span>
+      <span class="tok-key">"question"</span><span class="tok-pun">:</span> <span class="tok-str">"Зачем нужен контекст?"</span><span class="tok-pun">,</span>
+      <span class="tok-key">"options"</span><span class="tok-pun">:</span> <span class="tok-pun">[</span>
+        <span class="tok-str">"Понимать смысл"</span><span class="tok-pun">,</span>
+        <span class="tok-str">"Экономить память"</span><span class="tok-pun">,</span>
+        <span class="tok-str">"Ускорить ответ"</span><span class="tok-pun">,</span>
+        <span class="tok-str">"Меньше данных"</span>
+      <span class="tok-pun">],</span>
+      <span class="tok-key">"correct_index"</span><span class="tok-pun">:</span> <span class="tok-num">0</span><span class="tok-pun">,</span>
+      <span class="tok-key">"source_excerpt"</span><span class="tok-pun">:</span> <span class="tok-str">"Модель учитывает контекст."</span>
+    <span class="tok-pun">}</span>
+  <span class="tok-pun">]</span>
+<span class="tok-pun">}</span></code></pre>
+              <div class="sb-code-foot">
+                <span>8 вопросов · 4 варианта</span>
+                <span>Источник · 04.pdf</span>
+              </div>
+            </div>
+          </div>
+
+          <dl class="sb-specs" data-reveal>
+            <div class="sb-spec">
+              <dt>Модель</dt>
+              <dd>Qwen3 8B</dd>
+            </div>
+            <div class="sb-spec">
+              <dt>Форматы</dt>
+              <dd>PDF · DOCX</dd>
+            </div>
+            <div class="sb-spec">
+              <dt>Лимит</dt>
+              <dd>10 млн символов</dd>
+            </div>
+            <div class="sb-spec">
+              <dt>Результат</dt>
+              <dd>JSON</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ================= FINAL CTA ================= -->
+      <section class="sb-cta" id="sb-start" aria-labelledby="sb-start-title">
+        <div class="sb-container sb-cta-grid">
+          <div>
+            <p class="sb-eyebrow"><span class="sb-eyebrow-num">04</span> Начать</p>
+            <h2 id="sb-start-title">Проверьте, что вы действительно поняли.</h2>
+          </div>
+
+          <div>
+            <p class="sb-cta-lead">
+              Одна лекция — один честный тест. StudyBloom работает локально:
+              без регистрации, облака и подписки.
+            </p>
+
+            <div class="sb-actions">
+              <!-- Публичная версия; при просмотре по локальной сети скрипт подставит http://<host>:8501 -->
+              <a class="sb-btn" href="https://studybloom.streamlit.app/" data-local-app>
+                Загрузить лекцию
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5"/>
+                </svg>
+              </a>
+              <a class="sb-btn sb-btn--ghost-light" href="https://github.com/t28frgzdjd-collab/StudyBloom_Cloud" target="_blank" rel="noopener noreferrer">
+                Исходный код
+              </a>
+            </div>
+
+            <p class="sb-cta-note">Локальный запуск · Python 3.12 · Ollama</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="sb-footer">
+      <div class="sb-container">
+        <div class="sb-footer-top">
+          <div>
+            <a class="sb-brand" href="#sb-main" aria-label="StudyBloom — наверх">
+              <svg class="sb-brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 3.2v17.6M4.6 7.4l14.8 9.2M19.4 7.4 4.6 16.6"/>
+                <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>
+              </svg>
+              <span>StudyBloom</span>
+            </a>
+            <p class="sb-footer-tagline">Умные тесты по вашим материалам. Данные остаются у вас.</p>
+          </div>
+
+          <div class="sb-footer-contacts">
+            <a href="mailto:hello@studybloom.app">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6"/>
+                <path d="m2.5 4.2 5.5 4 5.5-4"/>
+              </svg>
+              hello@studybloom.app
+            </a>
+            <a href="https://github.com/t28frgzdjd-collab/StudyBloom_Cloud" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M8 .8a7.2 7.2 0 0 0-2.3 14c.36.07.5-.16.5-.35v-1.2c-2 .43-2.43-.97-2.43-.97-.33-.83-.8-1.05-.8-1.05-.65-.45.05-.44.05-.44.72.05 1.1.74 1.1.74.64 1.1 1.68.78 2.09.6.06-.47.25-.78.45-.96-1.6-.18-3.28-.8-3.28-3.56 0-.79.28-1.43.74-1.94-.07-.18-.32-.92.07-1.9 0 0 .6-.2 1.98.74a6.9 6.9 0 0 1 3.6 0c1.37-.94 1.97-.74 1.97-.74.4.98.15 1.72.08 1.9.46.5.74 1.15.74 1.94 0 2.77-1.68 3.38-3.29 3.56.26.22.49.66.49 1.33v1.98c0 .19.13.42.5.35A7.2 7.2 0 0 0 8 .8Z"/>
+              </svg>
+              GitHub
+            </a>
+          </div>
+        </div>
+
+        <div class="sb-footer-bottom">
+          <span>© <span data-year>2026</span> StudyBloom</span>
+          <span>Сделано на Qwen3 и Streamlit · без облака</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var page = document.querySelector('.sb-page');
+      if (!page) return;
+
+      var header = page.querySelector('[data-header]');
+      var onScroll = function () {
+        if (!header) return;
+        header.classList.toggle('is-scrolled', window.scrollY > 6);
+      };
+      onScroll();
+      window.addEventListener('scroll', onScroll, { passive: true });
+
+      var year = page.querySelector('[data-year]');
+      if (year) year.textContent = String(new Date().getFullYear());
+
+      // Если лендинг открыт локально или по локальной сети, кнопки ведут
+      // на локальное Streamlit-приложение, а не на публичную версию.
+      var localLinks = page.querySelectorAll('[data-local-app]');
+      var host = window.location.hostname;
+      var isLocal = window.location.protocol === 'file:' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        /^192\.168\./.test(host) ||
+        /^10\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+
+      if (isLocal) {
+        var appHost = window.location.protocol === 'file:' ? 'localhost' : host;
+        localLinks.forEach(function (link) {
+          link.href = 'http://' + appHost + ':8501';
+        });
+      }
+
+      var items = page.querySelectorAll('[data-reveal]');
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (!reduce && 'IntersectionObserver' in window) {
+        var observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('is-visible');
+              observer.unobserve(entry.target);
+            }
+          });
+        }, { rootMargin: '0px 0px -8% 0px', threshold: 0.06 });
+
+        items.forEach(function (item) { observer.observe(item); });
+      } else {
+        items.forEach(function (item) { item.classList.add('is-visible'); });
+      }
+    })();
+  </script>
+</body>
+</html>
